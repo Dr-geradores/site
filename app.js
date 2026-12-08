@@ -1,3 +1,12 @@
+import {
+  currentUser,
+  loadWorkspace,
+  loginWithGoogle,
+  logoutFromFirebase,
+  saveWorkspace,
+  watchAuth,
+} from "./firebase.js";
+
 const STORAGE_KEY = "dr-geradores-gestao-v1";
 
 const seed = {
@@ -39,11 +48,17 @@ let quoteFilter = "Todos";
 let quoteSearch = "";
 let wizard = null;
 let toastTimer = null;
+let cloudUser = null;
+let cloudSaveTimer = null;
+let localMode = false;
 
 const main = document.querySelector("#mainContent");
 const drawer = document.querySelector("#drawer");
 const overlay = document.querySelector("#overlay");
 const sideNav = document.querySelector("#sideNav");
+const menuButton = document.querySelector("#menuButton");
+const closeMenuButton = document.querySelector("#closeMenuButton");
+const desktopLayout = window.matchMedia("(min-width: 760px)");
 const toast = document.querySelector("#toast");
 
 function loadDb() {
@@ -57,7 +72,69 @@ function loadDb() {
 
 function saveDb(message) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+  scheduleCloudSave();
   if (message) showToast(message);
+}
+
+function setCloudStatus(status, label) {
+  const element = document.querySelector("#cloudStatus");
+  if (!element) return;
+  element.className = `cloud-status ${status || ""}`;
+  element.querySelector("strong").textContent = label;
+}
+
+function scheduleCloudSave() {
+  if (!cloudUser) return;
+  clearTimeout(cloudSaveTimer);
+  setCloudStatus("syncing", "Salvando");
+  cloudSaveTimer = setTimeout(async () => {
+    try {
+      await saveWorkspace(db);
+      setCloudStatus("online", "Sincronizado");
+    } catch (error) {
+      console.error(error);
+      setCloudStatus("", "Sem sincronizar");
+      showToast("Não foi possível sincronizar com o Firebase");
+    }
+  }, 650);
+}
+
+function renderAuthGate() {
+  document.querySelector("#authGate")?.remove();
+  if (cloudUser || localMode) return;
+  const gate = document.createElement("section");
+  gate.id = "authGate";
+  gate.className = "auth-gate";
+  gate.innerHTML = `<div class="auth-card"><img src="assets/logo-horizontal.png" alt="DR Geradores"><h1>Acesso ao sistema</h1><p>Entre com a conta autorizada da DR Geradores para manter clientes, eventos e valores sincronizados.</p><button class="primary-button" data-action="google-login">Entrar com Google</button><button class="secondary-button" data-action="local-mode">Usar somente neste aparelho</button></div>`;
+  document.body.appendChild(gate);
+}
+
+async function initializeCloud() {
+  watchAuth(async user => {
+    cloudUser = user;
+    renderAuthGate();
+    if (!user) {
+      setCloudStatus("", "Local");
+      return;
+    }
+    setCloudStatus("syncing", "Carregando");
+    try {
+      const remote = await loadWorkspace();
+      if (remote) {
+        db = remote;
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+      } else {
+        await saveWorkspace(db);
+      }
+      setCloudStatus("online", "Sincronizado");
+      render();
+      showToast(`Conectado como ${user.email || "usuário autorizado"}`);
+    } catch (error) {
+      console.error(error);
+      setCloudStatus("", "Sem acesso");
+      showToast("Firebase conectado, mas o banco ainda não liberou este usuário");
+    }
+  });
 }
 
 function showToast(message) {
@@ -112,11 +189,17 @@ function statusClass(status) {
   return "neutral";
 }
 
+function setMenuOpen(open) {
+  sideNav.classList.toggle("open", open);
+  document.body.classList.toggle("menu-open", open);
+  menuButton.setAttribute("aria-expanded", String(open));
+  if (!overlay.dataset.drawer) overlay.classList.toggle("hidden", !open);
+}
+
 function go(nextRoute) {
   route = nextRoute;
   document.querySelectorAll("[data-route]").forEach(button => button.classList.toggle("active", button.dataset.route === route));
-  sideNav.classList.remove("open");
-  if (!overlay.dataset.drawer) overlay.classList.add("hidden");
+  setMenuOpen(false);
   render();
   main.focus({ preventScroll: true });
   window.scrollTo({ top: 0, behavior: "smooth" });
@@ -271,6 +354,7 @@ function renderSettings() {
 }
 
 function openDrawer(title, body, wide = false) {
+  setMenuOpen(false);
   drawer.innerHTML = `<div class="drawer-handle"></div><div class="drawer-head"><h2>${title}</h2><button class="close-button" data-action="close-drawer" aria-label="Fechar">×</button></div><div class="drawer-body">${body}</div>`;
   drawer.classList.remove("hidden");
   overlay.classList.remove("hidden");
@@ -429,6 +513,13 @@ document.addEventListener("click", event => {
   const id = button.dataset.id;
   if (!action) return;
   if (action === "new-quote") startWizard();
+  if (action === "google-login") loginWithGoogle().catch(error => { console.error(error); showToast("Não foi possível entrar com Google"); });
+  if (action === "local-mode") { localMode = true; renderAuthGate(); showToast("Usando dados somente neste aparelho"); }
+  if (action === "account") {
+    if (!currentUser()) { localMode = false; renderAuthGate(); }
+    else openDrawer("Conta conectada", `<div class="auth-user">${escapeHtml(currentUser().email || "Usuário Firebase")}</div><p style="color:var(--muted)">Os dados deste aparelho estão sincronizados com o Firebase.</p><button class="danger-button" style="width:100%" data-action="logout">Sair da conta</button>`);
+  }
+  if (action === "logout") { logoutFromFirebase().then(() => { closeDrawer(); localMode = false; renderAuthGate(); }); }
   if (action === "close-drawer") closeDrawer();
   if (action === "calendar-prev") { calendarCursor = new Date(calendarCursor.getFullYear(), calendarCursor.getMonth() - 1, 1); render(); }
   if (action === "calendar-next") { calendarCursor = new Date(calendarCursor.getFullYear(), calendarCursor.getMonth() + 1, 1); render(); }
@@ -494,8 +585,25 @@ document.addEventListener("input", event => {
   if (event.target.id === "quoteSearch") { quoteSearch = event.target.value; render(); const input = document.querySelector("#quoteSearch"); input?.focus(); input?.setSelectionRange(quoteSearch.length, quoteSearch.length); }
 });
 
-document.querySelector("#menuButton").addEventListener("click", () => { sideNav.classList.add("open"); overlay.classList.remove("hidden"); });
+function closeMenu() {
+  setMenuOpen(false);
+  menuButton.focus();
+}
+
+menuButton.addEventListener("click", () => {
+  setMenuOpen(true);
+  closeMenuButton.focus();
+});
+closeMenuButton.addEventListener("click", closeMenu);
+desktopLayout.addEventListener("change", () => setMenuOpen(false));
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && sideNav.classList.contains("open")) closeMenu();
+});
 document.querySelector("#newQuoteFab").addEventListener("click", () => startWizard());
-overlay.addEventListener("click", () => { if (overlay.dataset.drawer) closeDrawer(); else { sideNav.classList.remove("open"); overlay.classList.add("hidden"); } });
+overlay.addEventListener("click", () => {
+  if (overlay.dataset.drawer) closeDrawer();
+  else closeMenu();
+});
 
 render();
+initializeCloud();
