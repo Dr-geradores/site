@@ -10,7 +10,7 @@ import {
   resetPassword,
   saveWorkspace,
   watchAuth,
-} from "./firebase.js?v=0.0.3";
+} from "./firebase.js?v=0.0.4";
 
 const seed = {
   settings: {
@@ -45,6 +45,7 @@ let profile = null;
 let authRun = 0;
 let firstAccess = false;
 let authBusy = false;
+let catalogSaving = false;
 
 const main = document.querySelector("#mainContent");
 const drawer = document.querySelector("#drawer");
@@ -59,7 +60,7 @@ const authGate = document.querySelector("#authGate");
 const authMessage = document.querySelector("#authMessage");
 
 function saveDb(message) {
-  scheduleCloudSave(message);
+  return scheduleCloudSave(message);
 }
 
 function setCloudStatus(status, label) {
@@ -69,24 +70,30 @@ function setCloudStatus(status, label) {
   element.querySelector("strong").textContent = label;
 }
 
-function scheduleCloudSave(message) {
+function scheduleCloudSave(message, change) {
   if (profile?.role !== "admin") return;
   const user = cloudUser;
-  const snapshot = structuredClone(db);
+  const pendingSnapshot = change ? null : structuredClone(db);
   setCloudStatus("syncing", "Salvando");
   cloudSaveTimer = (cloudSaveTimer || Promise.resolve()).then(async () => {
-    if (cloudUser !== user) return;
+    if (cloudUser !== user) return false;
     try {
+      const snapshot = pendingSnapshot ?? structuredClone(db);
+      if (change) change(snapshot);
       await saveWorkspace(snapshot);
-      if (cloudUser !== user) return;
+      if (cloudUser !== user) return false;
+      if (change) change(db);
       setCloudStatus("online", "Sincronizado");
       if (message) showToast(message);
+      return true;
     } catch (error) {
       console.error(error);
       setCloudStatus("", "Sem sincronizar");
-      showToast("Não foi possível sincronizar com o Firebase");
+      showToast(error.code === "permission-denied" ? "O Firestore negou a gravação. Confira as regras de administrador." : "O Firebase não confirmou a gravação.");
+      return false;
     }
   });
+  return cloudSaveTimer;
 }
 
 function authControls(disabled) {
@@ -182,8 +189,8 @@ function generatorOf(quote) { return db.generators.find(item => item.id === quot
 function quoteTotals(quote) {
   const freightRevenue = quote.freightWaived ? 0 : number(quote.freightCharge);
   const revenue = number(quote.rentalValue) + freightRevenue + number(quote.emergencyFee) - number(quote.discount);
-  const freightFuelLiters = number(quote.distanceKm) * number(quote.trips || 1) / Math.max(number(quote.truckKmPerLiter || db.settings.truckKmPerLiter), 1);
-  const freightFuelCost = freightFuelLiters * number(quote.fuelPrice || db.settings.fuelPrice);
+  const freightFuelLiters = number(quote.distanceKm) * number(quote.trips || 1) / Math.max(number(quote.truckKmPerLiter || db.settings.truckKmPerLiter), 0.1);
+  const freightFuelCost = freightFuelLiters * number(quote.fuelPrice ?? db.settings.fuelPrice);
   const generatorFuelCost = number(quote.fuelLitersGenerator) * number(quote.fuelPriceGenerator || db.settings.fuelPrice);
   const internalCost = freightFuelCost + generatorFuelCost + number(quote.tolls) + number(quote.otherCostValue);
   return { revenue, freightFuelLiters, freightFuelCost, generatorFuelCost, internalCost, result: revenue - internalCost, balance: revenue - number(quote.paid) };
@@ -380,6 +387,7 @@ function renderSettings() {
     ["⚡", "Geradores", "Potência, tensão, fases e consumo", "generators"],
     ["▱", "Cabos e acessórios", "Itens automáticos do checklist", "accessories"],
     ["⌖", "Frete e combustível", "Origem, consumo, preço e pedágios", "freight-settings"],
+    ["▱", "Veículos", "Cadastro e consumo para calcular o frete", "vehicles"],
     ["!", "Taxa emergencial", "Regras para urgência e atendimento imediato", "emergency-settings"],
     ["R$", "Outros custos", "Categorias internas que o cliente não vê", "cost-settings"],
     ["▤", "Modelos de documentos", "Proposta, contrato e checklist", "document-settings"],
@@ -445,7 +453,12 @@ function wizardStepChecklist() {
 
 function wizardStepFreight() {
   const d = wizard.data;
-  return `<div class="form-grid"><div class="field"><label for="origin">Origem</label><input id="origin" name="origin" value="${escapeHtml(d.origin || db.settings.baseAddress)}" /></div><div class="field-row"><div class="field"><label for="distanceKm">Distância de ida (km)</label><input type="number" id="distanceKm" name="distanceKm" min="0" step="1" value="${d.distanceKm}" /></div><div class="field"><label for="trips">Trechos / viagens</label><input type="number" id="trips" name="trips" min="1" value="${d.trips}" /></div></div><div class="field-row"><div class="field"><label for="truckKmPerLiter">Média do caminhão (km/L)</label><input type="number" id="truckKmPerLiter" name="truckKmPerLiter" min="1" step=".1" value="${d.truckKmPerLiter}" /></div><div class="field"><label for="fuelPrice">Diesel por litro</label><input type="number" id="fuelPrice" name="fuelPrice" min="0" step=".01" value="${d.fuelPrice}" /></div></div><div class="field-row"><div class="field"><label for="tolls">Pedágios</label><input type="number" id="tolls" name="tolls" min="0" step=".01" value="${d.tolls}" /></div><div class="field"><label for="freightCharge">Frete cobrado</label><input type="number" id="freightCharge" name="freightCharge" min="0" step=".01" value="${d.freightCharge}" /></div></div><div class="switch-row"><div class="switch-copy"><strong>Frete cortesia</strong><small>O custo continua no controle interno</small></div><label class="switch"><input type="checkbox" name="freightWaived" ${d.freightWaived ? "checked" : ""}><span></span></label></div><div class="switch-row"><div class="switch-copy"><strong>Atendimento emergencial</strong><small>Solicitação em cima da hora</small></div><label class="switch"><input type="checkbox" name="emergency" ${d.emergency ? "checked" : ""}><span></span></label></div><div class="field"><label for="emergencyFee">Taxa de mobilização emergencial</label><input type="number" id="emergencyFee" name="emergencyFee" min="0" step=".01" value="${d.emergencyFee}" /></div></div>`;
+  const vehicles = db.vehicles || [];
+  const vehicleField = vehicles.length ? `<div class="field"><label for="freightVehicle">Veículo do frete</label>
+    <select id="freightVehicle" name="vehicleId"><option value="">Preencher manualmente</option>
+    ${vehicles.map(vehicle => `<option value="${escapeHtml(vehicle.id)}" ${d.vehicleId === vehicle.id ? "selected" : ""}>${escapeHtml(vehicle.name)}${vehicle.plate ? " · " + escapeHtml(vehicle.plate) : ""}</option>`).join("")}
+    </select></div>` : "";
+  return `<div class="form-grid">${vehicleField}<div class="field"><label for="origin">Origem</label><input id="origin" name="origin" value="${escapeHtml(d.origin || db.settings.baseAddress)}" /></div><div class="field-row"><div class="field"><label for="distanceKm">Distância de ida (km)</label><input type="number" id="distanceKm" name="distanceKm" min="0" step="1" value="${d.distanceKm}" /></div><div class="field"><label for="trips">Trechos / viagens</label><input type="number" id="trips" name="trips" min="1" value="${d.trips}" /></div></div><div class="field-row"><div class="field"><label for="truckKmPerLiter">Média do caminhão (km/L)</label><input type="number" id="truckKmPerLiter" name="truckKmPerLiter" min="0.1" step=".1" value="${d.truckKmPerLiter}" /></div><div class="field"><label for="fuelPrice">Combustível (R$/L)</label><input type="number" id="fuelPrice" name="fuelPrice" min="0" step=".01" value="${d.fuelPrice}" /></div></div><div class="field-row"><div class="field"><label for="tolls">Pedágios</label><input type="number" id="tolls" name="tolls" min="0" step=".01" value="${d.tolls}" /></div><div class="field"><label for="freightCharge">Frete cobrado</label><input type="number" id="freightCharge" name="freightCharge" min="0" step=".01" value="${d.freightCharge}" /></div></div><div class="switch-row"><div class="switch-copy"><strong>Frete cortesia</strong><small>O custo continua no controle interno</small></div><label class="switch"><input type="checkbox" aria-label="Frete cortesia" name="freightWaived" ${d.freightWaived ? "checked" : ""}><span></span></label></div><div class="switch-row"><div class="switch-copy"><strong>Atendimento emergencial</strong><small>Solicitação em cima da hora</small></div><label class="switch"><input type="checkbox" aria-label="Atendimento emergencial" name="emergency" ${d.emergency ? "checked" : ""}><span></span></label></div><div class="field"><label for="emergencyFee">Taxa de mobilização emergencial</label><input type="number" id="emergencyFee" name="emergencyFee" min="0" step=".01" value="${d.emergencyFee}" ${d.emergency ? "" : "disabled"} /></div></div>`;
 }
 
 function wizardStepValues() {
@@ -470,8 +483,27 @@ function captureWizard() {
   numberFields.forEach(key => { if (form.elements[key]) wizard.data[key] = number(form.elements[key].value); });
   if (form.elements.accessories) wizard.data.accessories = fd.getAll("accessories");
   if (form.elements.freightWaived) wizard.data.freightWaived = form.elements.freightWaived.checked;
-  if (form.elements.emergency) wizard.data.emergency = form.elements.emergency.checked;
+  if (form.elements.emergency) {
+    wizard.data.emergency = form.elements.emergency.checked;
+    if (!wizard.data.emergency) wizard.data.emergencyFee = 0;
+  }
 }
+
+document.addEventListener("change", event => {
+  const form = event.target.form;
+  if (form?.id !== "wizardForm" || !wizard) return;
+  if (event.target.name === "vehicleId") {
+    const vehicle = db.vehicles?.find(item => item.id === event.target.value);
+    if (!vehicle) return;
+    form.elements.truckKmPerLiter.value = vehicle.kmPerLiter;
+    form.elements.fuelPrice.value = vehicle.fuelPrice;
+  }
+  if (event.target.name === "emergency") {
+    const fee = form.elements.emergencyFee;
+    fee.disabled = !event.target.checked;
+    if (event.target.checked && !number(fee.value)) fee.value = db.settings.emergencyFee ?? 0;
+  }
+});
 
 function finishWizard() {
   const data = structuredClone(wizard.data);
@@ -537,6 +569,49 @@ function openFreightSettings() {
 
 function genericInfo(title, text) {
   openDrawer(title, `<div class="panel" style="box-shadow:none"><h3 style="margin-top:0">Primeira versão preparada</h3><p style="color:var(--muted);line-height:1.55">${text}</p><p>Vamos completar e personalizar este cadastro nas próximas alterações.</p></div><button class="primary-button" style="width:100%" data-action="close-drawer">Entendi</button>`);
+}
+
+function openVehicles() {
+  const vehicles = db.vehicles || [];
+  openDrawer("Veículos", `<div class="event-list">${vehicles.map(vehicle => `<article class="list-card">
+    <h3>${escapeHtml(vehicle.name)}</h3><p>${escapeHtml(vehicle.plate)} · ${vehicle.kmPerLiter} km/L</p>
+    <button class="text-button" data-action="edit-vehicle" data-id="${escapeHtml(vehicle.id)}">Editar veículo</button>
+  </article>`).join("") || "<p>Nenhum veículo cadastrado.</p>"}</div>
+  <button class="primary-button" data-action="edit-vehicle">Cadastrar veículo</button>`);
+}
+
+function openVehicleForm(id) {
+  const vehicle = db.vehicles?.find(item => item.id === id);
+  openDrawer(vehicle ? "Editar veículo" : "Cadastrar veículo", `<form id="vehicleForm" class="form-grid">
+    <div class="field"><label for="vehicleName">Nome do veículo</label><input id="vehicleName" name="name" maxlength="100" value="${escapeHtml(vehicle?.name || "")}" required></div>
+    <div class="field"><label for="vehiclePlate">Placa</label><input id="vehiclePlate" name="plate" maxlength="12" value="${escapeHtml(vehicle?.plate || "")}"></div>
+    <div class="field"><label for="vehicleConsumption">Consumo médio (km/L)</label><input id="vehicleConsumption" name="kmPerLiter" type="number" min="0.1" step="0.1" value="${vehicle?.kmPerLiter ?? ""}" required></div>
+    <div class="field"><label for="vehicleFuel">Combustível (R$/L)</label><input id="vehicleFuel" name="fuelPrice" type="number" min="0" step="0.01" value="${vehicle?.fuelPrice ?? db.settings.fuelPrice}" required></div>
+  </form><div class="wizard-actions"><button class="secondary-button" data-action="vehicles">Voltar</button><button class="primary-button" data-action="save-vehicle" data-id="${escapeHtml(id || "")}">Salvar veículo</button></div>`);
+}
+
+function openEmergencySettings() {
+  openDrawer("Taxa emergencial", `<p>Este valor será sugerido ao marcar atendimento emergencial em um novo orçamento.</p>
+    <form id="emergencyForm" class="form-grid"><div class="field">
+      <label for="defaultEmergencyFee">Taxa padrão (R$)</label>
+      <input id="defaultEmergencyFee" name="fee" type="number" min="0" step="0.01" value="${db.settings.emergencyFee ?? 0}" required>
+    </div></form>
+    <div class="wizard-actions"><button class="secondary-button" data-action="close-drawer">Cancelar</button><button class="primary-button" data-action="save-emergency">Salvar taxa</button></div>`);
+}
+
+async function saveCatalog(button, message, change, onSaved) {
+  if (catalogSaving) return;
+  catalogSaving = true;
+  button.disabled = true;
+  const label = button.textContent;
+  button.textContent = "Salvando…";
+  try {
+    if (await scheduleCloudSave(message, change) && button.isConnected) onSaved();
+  } finally {
+    catalogSaving = false;
+    button.disabled = false;
+    button.textContent = label;
+  }
 }
 
 function setFirstAccess(enabled) {
@@ -634,7 +709,8 @@ document.addEventListener("submit", async event => {
   }
 });
 
-document.addEventListener("click", event => {
+document.addEventListener("click", async event => {
+  if (catalogSaving) return;
   const button = event.target.closest("button, [data-action]");
   if (!button) return;
   if (button.dataset.action === "logout") {
@@ -698,15 +774,58 @@ document.addEventListener("click", event => {
   if (action === "add-generator") openGeneratorForm();
   if (action === "generator-details") openGeneratorForm(db.generators.find(g => g.id === id));
   if (action === "save-generator") {
-    const form = document.querySelector("#generatorForm"); if (!form) return; const fd = new FormData(form); const data = Object.fromEntries(fd); data.voltages = fd.getAll("voltages"); data.phases = fd.getAll("phases"); data.kva = number(data.kva); data.litersHour = number(data.litersHour); data.extraHour = number(data.extraHour);
-    if (id) Object.assign(db.generators.find(g => g.id === id), data); else db.generators.push({ id: `g${Date.now()}`, ...data });
-    saveDb("Gerador salvo"); closeDrawer(); render();
+    const form = document.querySelector("#generatorForm");
+    if (!form || !form.reportValidity()) return;
+    const fields = new FormData(form);
+    const generator = {
+      id: id || crypto.randomUUID(),
+      name: fields.get("name").trim(),
+      status: fields.get("status"),
+      kva: number(fields.get("kva")),
+      litersHour: number(fields.get("litersHour")),
+      extraHour: number(fields.get("extraHour")),
+      voltages: fields.getAll("voltages"),
+      phases: fields.getAll("phases"),
+    };
+    if (!generator.name || generator.kva <= 0 || !generator.voltages.length || !generator.phases.length) {
+      showToast("Informe nome e potência e selecione tensão e fase.");
+      return;
+    }
+    await saveCatalog(button, "Gerador salvo", state => {
+      const index = state.generators.findIndex(item => item.id === generator.id);
+      if (index === -1) state.generators.push(generator);
+      else state.generators[index] = { ...state.generators[index], ...generator };
+    }, () => { closeDrawer(); render(); });
+  }
+  if (action === "vehicles") openVehicles();
+  if (action === "edit-vehicle") openVehicleForm(id);
+  if (action === "save-vehicle") {
+    const form = document.querySelector("#vehicleForm");
+    if (!form?.reportValidity()) return;
+    const data = new FormData(form);
+    const vehicle = {
+      id: id || crypto.randomUUID(),
+      name: data.get("name").trim(),
+      plate: data.get("plate").trim().toUpperCase(),
+      kmPerLiter: number(data.get("kmPerLiter")),
+      fuelPrice: number(data.get("fuelPrice")),
+    };
+    if (!vehicle.name) { showToast("Informe o nome do veículo."); return; }
+    await saveCatalog(button, "Veículo salvo", state => {
+      state.vehicles = [...(state.vehicles || []).filter(item => item.id !== vehicle.id), vehicle];
+    }, openVehicles);
   }
   if (action === "freight-settings") openFreightSettings();
   if (action === "save-settings") { const form = document.querySelector("#settingsForm"); const data = Object.fromEntries(new FormData(form)); db.settings = { ...db.settings, ...data, fuelPrice: number(data.fuelPrice), truckKmPerLiter: number(data.truckKmPerLiter), defaultKmPrice: number(data.defaultKmPrice) }; saveDb("Configurações atualizadas"); closeDrawer(); render(); }
   if (action === "add-cost") genericInfo("Novo custo interno", "Aqui serão lançados combustível, pedágio, equipe, alimentação, hospedagem, manutenção e outros custos reais. Esses valores nunca aparecem no contrato do cliente.");
   if (action === "accessories") genericInfo("Cabos e acessórios", "Este cadastro alimentará automaticamente o checklist conforme potência, tensão, fase e distância da instalação.");
-  if (action === "emergency-settings") genericInfo("Taxa emergencial", "Será possível configurar taxa fixa, percentual e regras diferentes para menos de 24 horas, atendimento noturno, fim de semana ou feriado.");
+  if (action === "emergency-settings") openEmergencySettings();
+  if (action === "save-emergency") {
+    const form = document.querySelector("#emergencyForm");
+    if (!form?.reportValidity()) return;
+    const fee = number(new FormData(form).get("fee"));
+    await saveCatalog(button, "Taxa emergencial salva", state => { state.settings.emergencyFee = fee; }, closeDrawer);
+  }
   if (action === "cost-settings") genericInfo("Categorias de custos", "As categorias internas servirão para comparar custo previsto, custo real, faturamento e resultado de cada evento.");
   if (action === "document-settings") genericInfo("Modelos de documentos", "A proposta, o contrato e o checklist usarão a identidade da DR Geradores e os dados salvos no orçamento.");
 });
@@ -729,8 +848,11 @@ desktopLayout.addEventListener("change", () => setMenuOpen(false));
 document.addEventListener("keydown", event => {
   if (event.key === "Escape" && sideNav.classList.contains("open")) closeMenu();
 });
-document.querySelector("#newQuoteFab").addEventListener("click", () => startWizard());
+document.querySelector("#newQuoteFab").addEventListener("click", () => {
+  if (!catalogSaving) startWizard();
+});
 overlay.addEventListener("click", () => {
+  if (catalogSaving) return;
   if (overlay.dataset.drawer) closeDrawer();
   else closeMenu();
 });
