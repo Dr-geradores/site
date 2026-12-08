@@ -1,15 +1,20 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-app.js";
 import {
   getAuth,
-  GoogleAuthProvider,
+  createUserWithEmailAndPassword,
   onAuthStateChanged,
-  signInWithPopup,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signOut,
 } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-auth.js";
 import {
   doc,
+  collection,
   getDoc,
+  getDocs,
   getFirestore,
+  runTransaction,
   serverTimestamp,
   setDoc,
 } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-firestore.js";
@@ -26,8 +31,7 @@ const firebaseConfig = {
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const firestore = getFirestore(app);
-const provider = new GoogleAuthProvider();
-provider.setCustomParameters({ prompt: "select_account" });
+export const ownerEmail = "albanosandre57@gmail.com";
 
 export function watchAuth(callback) {
   return onAuthStateChanged(auth, callback);
@@ -37,12 +41,49 @@ export function currentUser() {
   return auth.currentUser;
 }
 
-export async function loginWithGoogle() {
-  return signInWithPopup(auth, provider);
+export function loginWithPassword(email, password) {
+  return signInWithEmailAndPassword(auth, email, password);
+}
+
+export async function registerPassword(email, password) {
+  const { user } = await createUserWithEmailAndPassword(auth, email, password);
+  try {
+    await sendEmailVerification(user);
+  } finally {
+    await signOut(auth);
+  }
+}
+
+export function resetPassword(email) {
+  return sendPasswordResetEmail(auth, email);
 }
 
 export async function logoutFromFirebase() {
   return signOut(auth);
+}
+
+export async function loadProfile(user) {
+  if (!user?.emailVerified || !user.email) return null;
+  const email = user.email.toLowerCase();
+  if (email === ownerEmail) return { name: user.displayName || "Administrador", email, role: "admin", active: true };
+  const snapshot = await getDoc(doc(firestore, "teamAccess", email));
+  return snapshot.exists() ? { email, ...snapshot.data() } : null;
+}
+
+export async function listTeam() {
+  const snapshot = await getDocs(collection(firestore, "teamAccess"));
+  return snapshot.docs.map(entry => ({ email: entry.id, ...entry.data() }))
+    .sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
+}
+
+export async function addTeamMember({ name, email, role }) {
+  const ref = doc(firestore, "teamAccess", email);
+  await runTransaction(firestore, async transaction => {
+    if ((await transaction.get(ref)).exists() || email === ownerEmail) {
+      throw new Error("Este e-mail já tem acesso cadastrado.");
+    }
+    transaction.set(ref, { name, role, active: true });
+  });
 }
 
 export async function loadWorkspace() {

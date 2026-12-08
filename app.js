@@ -1,13 +1,16 @@
 import {
-  currentUser,
+  addTeamMember,
+  listTeam,
+  loadProfile,
   loadWorkspace,
-  loginWithGoogle,
+  loginWithPassword,
   logoutFromFirebase,
+  ownerEmail,
+  registerPassword,
+  resetPassword,
   saveWorkspace,
   watchAuth,
-} from "./firebase.js";
-
-const STORAGE_KEY = "dr-geradores-gestao-v1";
+} from "./firebase.js?v=0.0.3";
 
 const seed = {
   settings: {
@@ -18,29 +21,17 @@ const seed = {
     truckKmPerLiter: 4,
     defaultKmPrice: 5.5,
   },
-  clients: [
-    { id: "c1", name: "Fabiana Gimenez", document: "Cliente pessoa física", phone: "5516999990001", city: "Sertãozinho/SP", address: "Espaço de eventos - Sertãozinho/SP" },
-    { id: "c2", name: "Arena Cocred", document: "71.328.769/0001-81", phone: "5516999990002", city: "Sertãozinho/SP", address: "Av. João Bombonato, 168 - Sertãozinho/SP" },
-  ],
   generators: [
     { id: "g125", name: "Gerador 125 kVA", kva: 125, voltages: ["220 V", "380 V"], phases: ["Bifásico", "Trifásico"], litersHour: 14, extraHour: 200, status: "Disponível" },
     { id: "g180", name: "Gerador 180 kVA", kva: 180, voltages: ["220 V", "380 V", "440 V"], phases: ["Trifásico"], litersHour: 18, extraHour: 300, status: "Disponível" },
     { id: "g260", name: "Gerador 260 kVA", kva: 260, voltages: ["220 V", "380 V", "440 V"], phases: ["Trifásico"], litersHour: 24, extraHour: 500, status: "Disponível" },
   ],
-  quotes: [
-    {
-      id: "q1", number: "ORC-2026-023", clientId: "c1", eventName: "Evento Mont Blanc", eventDate: "2026-11-14", eventEndDate: "2026-11-14", eventAddress: "Espaço Mont Blanc", city: "Sertãozinho/SP", generatorId: "g125", voltage: "220 V", phase: "Trifásico", hours: 8, mode: "Stand-by", accessories: ["20 m de cabo 35 mm", "Aterramento", "Extintor", "Operador técnico"], distanceKm: 96, trips: 2, truckKmPerLiter: 4, fuelPrice: 6.2, tolls: 42, freightCharge: 550, freightWaived: false, emergency: false, emergencyFee: 0, rentalValue: 1800, discount: 0, deposit: 540, fuelLitersGenerator: 35, fuelPriceGenerator: 6.2, otherCostDescription: "Alimentação da equipe", otherCostValue: 90, status: "Confirmado", paymentStatus: "Parcial", paid: 540, dueDate: "2026-11-14", notes: "Montagem às 15h.", checklistDone: ["Gerador testado", "Cabos separados"]
-    },
-    {
-      id: "q2", number: "ORC-2026-024", clientId: "c2", eventName: "Confraternização empresarial", eventDate: "2026-11-22", eventEndDate: "2026-11-22", eventAddress: "Arena Cocred", city: "Sertãozinho/SP", generatorId: "g180", voltage: "220 V", phase: "Trifásico", hours: 12, mode: "Funcionamento", accessories: ["25 m de cabos", "Caixa de passagem", "Aterramento", "Operador técnico"], distanceKm: 110, trips: 2, truckKmPerLiter: 4, fuelPrice: 6.2, tolls: 50, freightCharge: 700, freightWaived: false, emergency: true, emergencyFee: 450, rentalValue: 3200, discount: 150, deposit: 0, fuelLitersGenerator: 180, fuelPriceGenerator: 6.2, otherCostDescription: "Ajudante", otherCostValue: 180, status: "Pendente", paymentStatus: "Pendente", paid: 0, dueDate: "2026-11-20", notes: "Aguardando confirmação do horário.", checklistDone: []
-    }
-  ],
-  extraCosts: [
-    { id: "x1", quoteId: "q1", category: "Pedágio", description: "Pedágios do evento", estimated: 42, actual: 42 },
-  ]
+  clients: [],
+  quotes: [],
+  extraCosts: [],
 };
 
-let db = loadDb();
+let db;
 let route = "home";
 let calendarCursor = new Date(2026, 10, 1);
 let selectedCalendarDate = "2026-11-10";
@@ -50,7 +41,10 @@ let wizard = null;
 let toastTimer = null;
 let cloudUser = null;
 let cloudSaveTimer = null;
-let localMode = false;
+let profile = null;
+let authRun = 0;
+let firstAccess = false;
+let authBusy = false;
 
 const main = document.querySelector("#mainContent");
 const drawer = document.querySelector("#drawer");
@@ -60,20 +54,12 @@ const menuButton = document.querySelector("#menuButton");
 const closeMenuButton = document.querySelector("#closeMenuButton");
 const desktopLayout = window.matchMedia("(min-width: 760px)");
 const toast = document.querySelector("#toast");
-
-function loadDb() {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    return saved ? JSON.parse(saved) : structuredClone(seed);
-  } catch {
-    return structuredClone(seed);
-  }
-}
+const loginForm = document.querySelector("#loginForm");
+const authGate = document.querySelector("#authGate");
+const authMessage = document.querySelector("#authMessage");
 
 function saveDb(message) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
-  scheduleCloudSave();
-  if (message) showToast(message);
+  scheduleCloudSave(message);
 }
 
 function setCloudStatus(status, label) {
@@ -83,56 +69,77 @@ function setCloudStatus(status, label) {
   element.querySelector("strong").textContent = label;
 }
 
-function scheduleCloudSave() {
-  if (!cloudUser) return;
-  clearTimeout(cloudSaveTimer);
+function scheduleCloudSave(message) {
+  if (profile?.role !== "admin") return;
+  const user = cloudUser;
+  const snapshot = structuredClone(db);
   setCloudStatus("syncing", "Salvando");
-  cloudSaveTimer = setTimeout(async () => {
+  cloudSaveTimer = (cloudSaveTimer || Promise.resolve()).then(async () => {
+    if (cloudUser !== user) return;
     try {
-      await saveWorkspace(db);
+      await saveWorkspace(snapshot);
+      if (cloudUser !== user) return;
       setCloudStatus("online", "Sincronizado");
+      if (message) showToast(message);
     } catch (error) {
       console.error(error);
       setCloudStatus("", "Sem sincronizar");
       showToast("Não foi possível sincronizar com o Firebase");
     }
-  }, 650);
+  });
 }
 
-function renderAuthGate() {
-  document.querySelector("#authGate")?.remove();
-  if (cloudUser || localMode) return;
-  const gate = document.createElement("section");
-  gate.id = "authGate";
-  gate.className = "auth-gate";
-  gate.innerHTML = `<div class="auth-card"><img src="assets/logo-horizontal.png" alt="DR Geradores"><h1>Acesso ao sistema</h1><p>Entre com a conta autorizada da DR Geradores para manter clientes, eventos e valores sincronizados.</p><button class="primary-button" data-action="google-login">Entrar com Google</button><button class="secondary-button" data-action="local-mode">Usar somente neste aparelho</button></div>`;
-  document.body.appendChild(gate);
+function authControls(disabled) {
+  for (const button of authGate.querySelectorAll("button")) button.disabled = disabled;
 }
 
 async function initializeCloud() {
   watchAuth(async user => {
-    cloudUser = user;
-    renderAuthGate();
+    const run = ++authRun;
+    cloudUser = null;
+    profile = null;
+    db = undefined;
+    closeDrawer();
+    document.querySelector("#app").classList.add("hidden");
+    document.querySelector("#driverPanel").classList.add("hidden");
+    main.replaceChildren();
+    authGate.classList.remove("hidden");
     if (!user) {
-      setCloudStatus("", "Local");
+      if (!authBusy) authControls(false);
+      if (authMessage.textContent === "Conectando ao Firebase…") authMessage.textContent = "";
       return;
     }
-    setCloudStatus("syncing", "Carregando");
+    if (firstAccess && authBusy) return;
+    authControls(true);
+    authMessage.textContent = "Verificando seu acesso…";
     try {
-      const remote = await loadWorkspace();
-      if (remote) {
-        db = remote;
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
-      } else {
-        await saveWorkspace(db);
+      if (!user.emailVerified) throw new Error("Confirme o e-mail enviado pelo Firebase e entre novamente.");
+      const access = await loadProfile(user);
+      if (!access?.active || !["admin", "driver"].includes(access.role)) {
+        throw new Error("Seu acesso ainda precisa ser cadastrado pela DR Geradores.");
       }
+      const remote = access.role === "admin" ? await loadWorkspace() : null;
+      if (run !== authRun) return;
+      cloudUser = user;
+      profile = access;
+      authGate.classList.add("hidden");
+      if (access.role === "driver") {
+        document.querySelector("#driverIdentity").textContent = access.name;
+        document.querySelector("#driverPanel").classList.remove("hidden");
+        return;
+      }
+      db = remote ?? structuredClone(seed);
+      document.querySelector("#app").classList.remove("hidden");
       setCloudStatus("online", "Sincronizado");
-      render();
-      showToast(`Conectado como ${user.email || "usuário autorizado"}`);
+      go("home");
     } catch (error) {
-      console.error(error);
-      setCloudStatus("", "Sem acesso");
-      showToast("Firebase conectado, mas o banco ainda não liberou este usuário");
+      if (run !== authRun) return;
+      authMessage.textContent = error.code
+        ? "Não foi possível verificar seu acesso. Confira a conexão e a configuração do Firebase."
+        : error.message;
+      await logoutFromFirebase();
+    } finally {
+      if (!authBusy) authControls(false);
     }
   });
 }
@@ -206,8 +213,35 @@ function go(nextRoute) {
 }
 
 function render() {
+  if (route === "users") { renderUsers(); return; }
   const pages = { home: renderHome, calendar: renderCalendar, quotes: renderQuotes, finance: renderFinance, clients: renderClients, generators: renderGenerators, settings: renderSettings };
   main.innerHTML = (pages[route] || renderHome)();
+}
+
+function renderUsers() {
+  if (profile?.role !== "admin") return;
+  main.innerHTML = `<div class="page-head"><div><h1>Usuários</h1><p>Cadastre quem pode acessar o sistema.</p></div></div>
+    <form id="teamForm" class="panel form-grid team-form">
+      <div class="field"><label for="teamName">Nome completo</label><input id="teamName" name="name" autocomplete="off" maxlength="100" required></div>
+      <div class="field"><label for="teamEmail">E-mail</label><input id="teamEmail" name="email" type="email" maxlength="254" required></div>
+      <div class="field"><label for="teamRole">Perfil</label><select id="teamRole" name="role"><option value="driver">Motorista</option><option value="admin">Administrador</option></select></div>
+      <button type="submit" class="primary-button">Cadastrar usuário</button>
+      <div id="teamStatus" role="status"></div>
+    </form>
+    <h2>Usuários cadastrados</h2><div id="teamList" class="record-list team-list" aria-live="polite">Carregando…</div>`;
+  refreshTeamList();
+}
+
+async function refreshTeamList() {
+  const container = document.querySelector("#teamList");
+  if (!container) return;
+  try {
+    const team = await listTeam();
+    container.innerHTML = `<article class="list-card"><h3>Administrador principal</h3><p>${escapeHtml(ownerEmail)}</p><span class="badge success">Administrador</span></article>`
+      + team.map(member => `<article class="list-card"><h3>${escapeHtml(member.name)}</h3><p>${escapeHtml(member.email)}</p><span class="badge neutral">${member.role === "admin" ? "Administrador" : "Motorista"}</span></article>`).join("");
+  } catch {
+    container.textContent = "Não foi possível carregar os usuários.";
+  }
 }
 
 function renderHome() {
@@ -505,21 +539,117 @@ function genericInfo(title, text) {
   openDrawer(title, `<div class="panel" style="box-shadow:none"><h3 style="margin-top:0">Primeira versão preparada</h3><p style="color:var(--muted);line-height:1.55">${text}</p><p>Vamos completar e personalizar este cadastro nas próximas alterações.</p></div><button class="primary-button" style="width:100%" data-action="close-drawer">Entendi</button>`);
 }
 
+function setFirstAccess(enabled) {
+  firstAccess = enabled;
+  document.querySelector("#loginTitle").textContent = enabled ? "Criar senha" : "Entrar no sistema";
+  loginForm.querySelector("button").textContent = enabled ? "Criar minha senha" : "Entrar";
+  loginForm.elements.password.value = "";
+  loginForm.elements.password.autocomplete = enabled ? "new-password" : "current-password";
+  loginForm.elements.password.minLength = enabled ? 6 : 0;
+  document.querySelector("#firstAccess").textContent = enabled ? "Voltar ao login" : "Primeiro acesso";
+  authMessage.textContent = enabled ? "Informe o e-mail cadastrado pela DR Geradores." : "";
+}
+
+function authError(error) {
+  const messages = {
+    "auth/invalid-credential": "Confira o e-mail e a senha.",
+    "auth/email-already-in-use": "Este e-mail já tem senha. Use Entrar ou Esqueci minha senha.",
+    "auth/weak-password": "Escolha uma senha com pelo menos 6 caracteres.",
+    "auth/operation-not-allowed": "O login por e-mail e senha precisa ser ativado no Firebase.",
+    "auth/too-many-requests": "Muitas tentativas. Aguarde um pouco e tente novamente.",
+    "auth/network-request-failed": "Confira sua conexão e tente novamente.",
+    "auth/unauthorized-continue-uri": "O domínio do site precisa ser autorizado no Firebase.",
+  };
+  return messages[error.code] || "Não foi possível concluir. Tente novamente.";
+}
+
+document.querySelector("#firstAccess").addEventListener("click", () => setFirstAccess(!firstAccess));
+document.querySelector("#resetPassword").addEventListener("click", async () => {
+  const email = loginForm.elements.email;
+  if (!email.reportValidity() || authBusy) return;
+  authBusy = true;
+  authControls(true);
+  try {
+    await resetPassword(email.value.trim().toLowerCase());
+    authMessage.textContent = "Se houver uma conta com este e-mail, você receberá instruções para redefinir a senha.";
+  } catch (error) {
+    authMessage.textContent = error.code === "auth/user-not-found"
+      ? "Se houver uma conta com este e-mail, você receberá instruções para redefinir a senha."
+      : authError(error);
+  } finally {
+    authBusy = false;
+    authControls(false);
+  }
+});
+
+document.addEventListener("submit", async event => {
+  const form = event.target;
+  if (form === loginForm) {
+    event.preventDefault();
+    if (authBusy) return;
+    authBusy = true;
+    authControls(true);
+    authMessage.textContent = "Aguarde…";
+    const email = form.elements.email.value.trim().toLowerCase();
+    const password = form.elements.password.value;
+    try {
+      if (firstAccess) {
+        await registerPassword(email, password);
+        setFirstAccess(false);
+        authMessage.textContent = "Enviamos um e-mail de confirmação. Confirme e depois entre com sua senha.";
+      } else {
+        await loginWithPassword(email, password);
+        form.elements.password.value = "";
+      }
+    } catch (error) {
+      authMessage.textContent = authError(error);
+    } finally {
+      authBusy = false;
+      authControls(false);
+    }
+    return;
+  }
+  if (form.id !== "teamForm" || profile?.role !== "admin") return;
+  event.preventDefault();
+  const status = form.querySelector("#teamStatus");
+  const submit = form.querySelector('button[type="submit"]');
+  const data = new FormData(form);
+  const name = data.get("name").trim();
+  const email = data.get("email").trim().toLowerCase();
+  if (!name || email.includes("/")) {
+    status.textContent = "Preencha um nome e um e-mail válido.";
+    return;
+  }
+  submit.disabled = true;
+  status.textContent = "Salvando cadastro…";
+  try {
+    await addTeamMember({ name, email, role: data.get("role") });
+    form.reset();
+    status.textContent = "Usuário cadastrado. Oriente a pessoa a usar Primeiro acesso.";
+    await refreshTeamList();
+  } catch (error) {
+    status.textContent = error.code ? "Não foi possível salvar o cadastro no Firebase." : error.message;
+  } finally {
+    submit.disabled = false;
+  }
+});
+
 document.addEventListener("click", event => {
   const button = event.target.closest("button, [data-action]");
   if (!button) return;
+  if (button.dataset.action === "logout") {
+    logoutFromFirebase().catch(() => showToast("Não foi possível sair. Tente novamente."));
+    return;
+  }
+  if (profile?.role !== "admin") return;
   if (button.dataset.route) { go(button.dataset.route); return; }
   const action = button.dataset.action;
   const id = button.dataset.id;
   if (!action) return;
   if (action === "new-quote") startWizard();
-  if (action === "google-login") loginWithGoogle().catch(error => { console.error(error); showToast("Não foi possível entrar com Google"); });
-  if (action === "local-mode") { localMode = true; renderAuthGate(); showToast("Usando dados somente neste aparelho"); }
   if (action === "account") {
-    if (!currentUser()) { localMode = false; renderAuthGate(); }
-    else openDrawer("Conta conectada", `<div class="auth-user">${escapeHtml(currentUser().email || "Usuário Firebase")}</div><p style="color:var(--muted)">Os dados deste aparelho estão sincronizados com o Firebase.</p><button class="danger-button" style="width:100%" data-action="logout">Sair da conta</button>`);
+    openDrawer("Conta conectada", `<div class="auth-user">${escapeHtml(profile.email)}</div><p>Administrador</p><button class="danger-button" style="width:100%" data-action="logout">Sair da conta</button>`);
   }
-  if (action === "logout") { logoutFromFirebase().then(() => { closeDrawer(); localMode = false; renderAuthGate(); }); }
   if (action === "close-drawer") closeDrawer();
   if (action === "calendar-prev") { calendarCursor = new Date(calendarCursor.getFullYear(), calendarCursor.getMonth() - 1, 1); render(); }
   if (action === "calendar-next") { calendarCursor = new Date(calendarCursor.getFullYear(), calendarCursor.getMonth() + 1, 1); render(); }
@@ -605,5 +735,4 @@ overlay.addEventListener("click", () => {
   else closeMenu();
 });
 
-render();
 initializeCloud();

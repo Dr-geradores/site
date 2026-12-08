@@ -212,6 +212,17 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .auth-card h1 { margin: 24px 0 8px; color: var(--blue-950); font-size: 1.75rem; letter-spacing: -.04em; }
 .auth-card p { margin: 0 auto 22px; max-width: 34ch; color: var(--muted); line-height: 1.5; }
 .auth-card .primary-button, .auth-card .secondary-button { width: 100%; margin-top: 9px; }
+.auth-gate { overflow-y: auto; }
+.auth-card .auth-message { margin: 12px 0; max-width: none; font-size: .9rem; }
+.auth-card small { display: block; margin-top: 16px; color: var(--muted); }
+.auth-card .form-grid { text-align: left; }
+.login-links { display: flex; justify-content: center; flex-wrap: wrap; gap: 0 12px; margin-top: 8px; }
+.login-links button { min-height: 48px; font-size: .875rem; }
+.auth-card button:disabled { opacity: .65; cursor: wait; }
+.team-form { max-width: 620px; margin-bottom: 18px; }
+.team-form .primary-button { justify-self: start; }
+.team-list { margin-top: 14px; }
+.team-list p { overflow-wrap: anywhere; }
 .auth-user { margin: 14px 0; padding: 12px; border-radius: 13px; background: var(--blue-100); color: var(--blue-950); font-weight: 750; }
 @media (min-width: 760px) {
   .mobile-only, .bottom-nav, .fab { display: none; }
