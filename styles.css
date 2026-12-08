@@ -198,6 +198,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .cost-line.total { margin-top: 5px; padding-top: 13px; border-top: 1px solid #cbd6df; color: var(--ink); font-size: 1rem; font-weight: 900; }
 .internal-label { display: inline-flex; padding: 5px 8px; border-radius: 7px; background: #202a33; color: #fff; font-size: .67rem; font-weight: 850; text-transform: uppercase; letter-spacing: .05em; }
 .document { color: #17212a; }
+.template-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .document-header { padding-bottom: 16px; border-bottom: 5px solid var(--yellow); display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .document-header img { width: 170px; max-height: 52px; object-fit: contain; object-position: left; }
 .document h3 { margin: 24px 0 9px; color: var(--blue-950); }
@@ -246,6 +247,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   .toast { left: auto; right: 24px; bottom: 24px; width: 360px; }
 }
 @media print {
+  body:has(.drawer:not(.hidden) .document) #app,
+  body:has(.drawer:not(.hidden) .document) #toast { display: none !important; }
   .topbar, .side-nav, .bottom-nav, .fab, .drawer-head, .wizard-actions, .overlay { display: none !important; }
   body { background: #fff; }
   .drawer { position: static; max-height: none; box-shadow: none; border-radius: 0; }
