@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#063a75" />
     <meta name="description" content="Gestão de orçamentos, eventos e geradores da DR Geradores" />
     <title>DR Geradores Gestão</title>
-    <link rel="stylesheet" href="styles.css?v=0.0.5" />
+    <link rel="stylesheet" href="styles.css?v=1.0.0" />
   </head>
   <body>
     <section id="authGate" class="auth-gate" aria-labelledby="loginTitle">
@@ -29,7 +29,7 @@
           <button id="resetPassword" type="button" class="text-button" disabled>Esqueci minha senha</button>
         </div>
         <p id="authMessage" class="auth-message" role="status">Conectando ao Firebase…</p>
-        <small>Versão 0.0.5</small>
+        <small>Versão 1.0.0</small>
       </div>
     </section>
     <div id="app" class="app-shell hidden">
@@ -61,7 +61,7 @@
           <button data-route="users" class="nav-link"><span>♙</span> Usuários</button>
         </nav>
         <div class="storage-note">
-          <strong>Versão 0.0.5</strong>
+          <strong>Versão 1.0.0</strong>
         </div>
       </aside>
 
@@ -76,19 +76,22 @@
         <button data-route="finance" class="bottom-link"><span>R$</span><small>Financeiro</small></button>
       </nav>
     </div>
-    <section id="driverPanel" class="auth-gate hidden" aria-labelledby="driverTitle">
-      <div class="auth-card">
-        <img src="assets/logo-horizontal.png" alt="DR Geradores" />
-        <h1 id="driverTitle">Área do motorista</h1>
-        <p id="driverIdentity"></p>
+    <section id="driverPanel" class="driver-panel hidden" aria-label="Área do motorista">
+      <header class="driver-header">
+        <img src="assets/logo-white.png" alt="DR Geradores" />
         <button class="secondary-button" data-action="logout">Sair da conta</button>
-        <small>Versão 0.0.5</small>
-      </div>
+      </header>
+      <main class="driver-main">
+        <p id="driverIdentity"></p>
+        <p id="driverStatus" role="status"></p>
+        <div id="driverJobs"></div>
+        <small>Versão 1.0.0</small>
+      </main>
     </section>
 
     <div id="overlay" class="overlay hidden"></div>
     <section id="drawer" class="drawer hidden" role="dialog" aria-modal="true" aria-label="Painel"></section>
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-    <script type="module" src="app.js?v=0.0.5"></script>
+    <script type="module" src="app.js?v=1.0.0"></script>
   </body>
 </html>

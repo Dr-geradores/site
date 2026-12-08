@@ -1,6 +1,7 @@
 import {
   addTeamMember,
   listTeam,
+  listDriverJobs,
   loadProfile,
   loadWorkspace,
   loginWithPassword,
@@ -8,9 +9,13 @@ import {
   ownerEmail,
   registerPassword,
   resetPassword,
+  readDriverJob,
+  recordDriverJob,
+  saveEventAssignment,
   saveWorkspace,
   watchAuth,
-} from "./firebase.js?v=0.0.5";
+} from "./firebase.js?v=1.0.0";
+import { renderDriverJob, renderOperationLog, stageLabels, updateOperation } from "./operations.js?v=1.0.0";
 
 const defaultAccessories = ["Cabos de força", "Cabos reserva", "Caixa de passagem", "Quadro de distribuição", "Aterramento", "Extintor", "Ferramentas", "EPIs", "Operador técnico", "ART", "Munck / guindaste"];
 const defaultCostCategories = ["Combustível", "Pedágio", "Equipe", "Alimentação", "Hospedagem", "Manutenção", "Outros"];
@@ -54,6 +59,9 @@ let authRun = 0;
 let firstAccess = false;
 let authBusy = false;
 let catalogSaving = false;
+let selectedJob = null;
+let driverBusy = false;
+let teamDrivers = [];
 
 const main = document.querySelector("#mainContent");
 const drawer = document.querySelector("#drawer");
@@ -114,6 +122,9 @@ async function initializeCloud() {
     cloudUser = null;
     profile = null;
     db = undefined;
+    selectedJob = null;
+    teamDrivers = [];
+    document.querySelector("#driverJobs").replaceChildren();
     closeDrawer();
     document.querySelector("#app").classList.add("hidden");
     document.querySelector("#driverPanel").classList.add("hidden");
@@ -141,6 +152,7 @@ async function initializeCloud() {
       if (access.role === "driver") {
         document.querySelector("#driverIdentity").textContent = access.name;
         document.querySelector("#driverPanel").classList.remove("hidden");
+        showDriverJobs();
         return;
       }
       db = remote ?? structuredClone(seed);
@@ -345,6 +357,7 @@ function quoteCard(quote) {
     <div class="list-meta"><span>▦ ${dateLabel(quote.eventDate)}</span><span>⚡ ${escapeHtml(generatorOf(quote).name)}</span><span>⌖ ${escapeHtml(quote.city)}</span></div>
     <div class="list-value"><div><small>Valor do orçamento</small><strong style="display:block">${money(totals.revenue)}</strong></div><span class="badge ${statusClass(quote.paymentStatus)}">${quote.paymentStatus}</span></div>
     <div class="action-row">
+      <button class="action-button" data-action="job-details" data-id="${escapeHtml(quote.id)}">Operação</button>
       <button class="action-button primary" data-action="document" data-type="quote" data-id="${quote.id}">Orçamento</button>
       <button class="action-button" data-action="document" data-type="contract" data-id="${quote.id}">Contrato</button>
       <button class="action-button" data-action="checklist" data-id="${quote.id}">Checklist</button>
@@ -431,7 +444,7 @@ function closeDrawer() {
   wizard = null;
 }
 
-function startWizard(existing = null) {
+async function startWizard(existing = null) {
   const defaultClient = db.clients[0] || {};
   const defaultGenerator = db.generators[0] || {};
   wizard = {
@@ -442,6 +455,15 @@ function startWizard(existing = null) {
     }
   };
   renderWizard();
+  const opened = wizard;
+  try {
+    const members = await listTeam();
+    if (wizard !== opened) return;
+    teamDrivers = members.filter(member => member.role === "driver" && member.active);
+    if (wizard.step === 5) { captureWizard(); renderWizard(); }
+  } catch {
+    if (wizard === opened) showToast("Não foi possível carregar os motoristas cadastrados.");
+  }
 }
 
 function stepDots() {
@@ -451,7 +473,18 @@ function stepDots() {
 function renderWizard() {
   const titles = ["Cliente e evento", "Gerador e energia", "Checklist de carga", "Frete e urgência", "Valores e custos", "Revisão final"];
   const steps = [wizardStepClient, wizardStepGenerator, wizardStepChecklist, wizardStepFreight, wizardStepValues, wizardStepReview];
-  openDrawer(wizard.editingId ? "Atualizar orçamento" : "Novo orçamento", `${stepDots()}<div class="step-label"><small>Etapa ${wizard.step + 1} de 6</small><h3>${titles[wizard.step]}</h3></div><form id="wizardForm">${steps[wizard.step]()}</form><div class="wizard-actions"><button class="secondary-button" data-action="wizard-back">${wizard.step === 0 ? "Cancelar" : "Voltar"}</button><button class="primary-button" data-action="wizard-next">${wizard.step === 5 ? "Salvar orçamento" : "Continuar"}</button></div>`);
+  openDrawer(wizard.editingId ? "Atualizar orçamento" : "Novo orçamento", `${stepDots()}<div class="step-label"><small>Etapa ${wizard.step + 1} de 6</small><h3>${titles[wizard.step]}</h3></div><form id="wizardForm">${steps[wizard.step]()}${wizard.step === 5 ? assignmentFields(wizard.data) : ""}</form><div class="wizard-actions"><button class="secondary-button" data-action="wizard-back">${wizard.step === 0 ? "Cancelar" : "Voltar"}</button><button class="primary-button" data-action="wizard-next">${wizard.step === 5 ? "Salvar orçamento" : "Continuar"}</button></div>`);
+}
+
+function assignmentFields(data) {
+  const drivers = [...teamDrivers];
+  if (data.driverEmail && !drivers.some(driver => driver.email === data.driverEmail)) {
+    drivers.push({ email: data.driverEmail, name: data.driverEmail });
+  }
+  return `<div class="section-title"><h2>Equipe do evento</h2></div>
+    <div class="field"><label for="eventDriver">Motorista</label><select id="eventDriver" name="driverEmail">
+    <option value="">Atribuir depois</option>${drivers.map(driver => `<option value="${escapeHtml(driver.email)}" ${driver.email === data.driverEmail ? "selected" : ""}>${escapeHtml(driver.name)}</option>`).join("")}
+    </select></div><p class="field-hint">O gerador e o caminhão são os selecionados nas etapas anteriores. O motorista recebe somente a ficha operacional.</p>`;
 }
 
 function wizardStepClient() {
@@ -524,25 +557,58 @@ document.addEventListener("change", event => {
   }
 });
 
-function finishWizard() {
+async function finishWizard(button) {
   const data = structuredClone(wizard.data);
-  if (wizard.editingId) {
-    const index = db.quotes.findIndex(q => q.id === wizard.editingId);
-    db.quotes[index] = { ...db.quotes[index], ...data };
-    saveDb("Orçamento atualizado com sucesso");
-  } else {
+  if (!wizard.editingId) {
     const serial = String(db.quotes.length + 25).padStart(3, "0");
-    data.id = `q${Date.now()}`;
+    data.id = crypto.randomUUID();
     data.number = `ORC-2026-${serial}`;
     data.status = "Pendente";
     data.paymentStatus = "Pendente";
     data.paid = 0;
     data.checklistDone = [];
-    db.quotes.unshift(data);
-    saveDb("Orçamento salvo. Os botões já estão disponíveis.");
   }
-  closeDrawer();
-  go("quotes");
+  const vehicle = db.vehicles?.find(item => item.id === data.vehicleId);
+  const generator = db.generators.find(item => item.id === data.generatorId);
+  if (data.driverEmail && (!vehicle || !generator)) {
+    showToast("Selecione o gerador e o caminhão antes de atribuir o motorista.");
+    return;
+  }
+  const assignment = data.driverEmail && data.status !== "Cancelado" ? {
+    active: true, driverEmail: data.driverEmail, eventName: data.eventName,
+    eventDate: data.eventDate, eventEndDate: data.eventEndDate || data.eventDate,
+    address: [data.eventAddress, data.city].filter(Boolean).join(" · "),
+    vehicleId: vehicle.id, vehicleName: [vehicle.name, vehicle.plate].filter(Boolean).join(" · "),
+    generatorId: generator.id,
+    generatorName: [generator.name, data.voltage, data.phase].filter(Boolean).join(" · "),
+    checklist: [...new Set(["Combustível do caminhão conferido", "Combustível do gerador conferido", ...(data.accessories ?? [])])],
+  } : null;
+  await saveEventChange(button, "Orçamento salvo", data, assignment);
+}
+
+async function saveEventChange(button, message, data, assignment) {
+  catalogSaving = true;
+  button.disabled = true;
+  const user = cloudUser;
+  try {
+    await cloudSaveTimer;
+    if (cloudUser !== user) return;
+    const updated = structuredClone(db);
+    const index = updated.quotes.findIndex(quote => quote.id === data.id);
+    if (index < 0) updated.quotes.unshift(data);
+    else updated.quotes[index] = { ...updated.quotes[index], ...data };
+    await saveEventAssignment(updated, data.id, assignment);
+    if (cloudUser !== user) return;
+    db = updated;
+    closeDrawer();
+    go("quotes");
+    showToast(message);
+  } catch (error) {
+    showToast(error.code ? "O Firebase não confirmou o evento. Confira as regras da versão 1.0.0." : error.message);
+  } finally {
+    catalogSaving = false;
+    button.disabled = false;
+  }
 }
 
 function openDocument(id, type) {
@@ -752,6 +818,34 @@ document.querySelector("#resetPassword").addEventListener("click", async () => {
 
 document.addEventListener("submit", async event => {
   const form = event.target;
+  if (["operationForm", "driverFuelForm"].includes(form.id)) {
+    event.preventDefault();
+    if (profile?.role !== "driver" || !selectedJob || driverBusy) return;
+    const data = new FormData(form);
+    const fields = { ...Object.fromEntries(data), checks: data.getAll("checks") };
+    const action = form.id === "driverFuelForm" ? "fuel" : event.submitter?.value;
+    const area = document.querySelector("#driverJobs");
+    const status = document.querySelector("#driverStatus");
+    const session = authRun;
+    const now = new Date().toISOString();
+    driverBusy = true;
+    const buttons = [...area.querySelectorAll("button")];
+    buttons.forEach(button => { button.disabled = true; });
+    status.textContent = "Salvando…";
+    try {
+      const updated = await recordDriverJob(selectedJob.id, job => updateOperation(job, action, fields, now));
+      if (session !== authRun) return;
+      selectedJob = updated;
+      area.innerHTML = renderDriverJob(updated);
+      status.textContent = "Registro salvo.";
+    } catch (error) {
+      if (session === authRun) status.textContent = error.code ? "Não foi possível salvar. Confira a conexão e as permissões do evento." : error.message;
+    } finally {
+      driverBusy = false;
+      buttons.forEach(button => { button.disabled = false; });
+    }
+    return;
+  }
   if (form === loginForm) {
     event.preventDefault();
     if (authBusy) return;
@@ -806,6 +900,12 @@ document.addEventListener("click", async event => {
   if (catalogSaving) return;
   const button = event.target.closest("button, [data-action]");
   if (!button) return;
+  if (button.dataset.driverAction && profile?.role === "driver") {
+    if (driverBusy) return;
+    if (button.dataset.driverAction === "list") await showDriverJobs();
+    else await openDriverJob(button.dataset.id);
+    return;
+  }
   if (button.dataset.action === "logout") {
     logoutFromFirebase().catch(() => showToast("Não foi possível sair. Tente novamente."));
     return;
@@ -816,6 +916,14 @@ document.addEventListener("click", async event => {
   const id = button.dataset.id;
   if (!action) return;
   if (action === "new-quote") startWizard();
+  if (action === "job-details") {
+    try {
+      const job = await readDriverJob(id);
+      openDrawer("Operação do evento", job ? renderOperationLog(job, true) : "<p>Edite o orçamento e selecione motorista, caminhão e gerador para criar a ficha operacional.</p>");
+    } catch {
+      showToast("Não foi possível carregar a operação do evento. Confira as regras do Firebase.");
+    }
+  }
   if (action === "generators") go("generators");
   if (action === "account") {
     openDrawer("Conta conectada", `<div class="auth-user">${escapeHtml(profile.email)}</div><p>Administrador</p><button class="danger-button" style="width:100%" data-action="logout">Sair da conta</button>`);
@@ -832,7 +940,7 @@ document.addEventListener("click", async event => {
   if (action === "edit-quote") { const q = db.quotes.find(item => item.id === id); if (q) startWizard(q); }
   if (action === "delete-quote") {
     const q = db.quotes.find(item => item.id === id);
-    if (q && confirm(`Arquivar o orçamento ${q.number}?`)) { q.status = "Cancelado"; saveDb("Orçamento arquivado"); render(); }
+    if (q && confirm(`Arquivar o orçamento ${q.number}?`)) await saveEventChange(button, "Orçamento arquivado", { ...q, status: "Cancelado" }, null);
   }
   if (action === "whatsapp") {
     const q = db.quotes.find(item => item.id === id); if (!q) return;
@@ -846,7 +954,7 @@ document.addEventListener("click", async event => {
   if (action === "wizard-next") {
     captureWizard();
     if (wizard.step === 0 && !wizard.data.eventName) { showToast("Informe o nome do evento para continuar"); return; }
-    if (wizard.step < 5) { wizard.step++; renderWizard(); } else finishWizard();
+    if (wizard.step < 5) { wizard.step++; renderWizard(); } else await finishWizard(button);
   }
   if (action === "print-document") window.print();
   if (action === "save-checklist") { const q = db.quotes.find(item => item.id === id); if (q) { q.checklistDone = [...drawer.querySelectorAll('[data-action="toggle-check"]:checked')].map(input => input.value); saveDb("Checklist atualizado"); closeDrawer(); render(); } }
@@ -975,3 +1083,43 @@ overlay.addEventListener("click", () => {
 });
 
 initializeCloud();
+
+async function showDriverJobs() {
+  selectedJob = null;
+  const run = authRun;
+  const area = document.querySelector("#driverJobs");
+  const status = document.querySelector("#driverStatus");
+  area.replaceChildren();
+  status.textContent = "Carregando eventos…";
+  try {
+    const jobs = await listDriverJobs(profile.email);
+    if (run !== authRun) return;
+    area.innerHTML = `<div class="page-head"><div><h1>Meus eventos</h1></div><button class="secondary-button" data-driver-action="list">Atualizar</button></div>
+      <div class="event-list">${jobs.sort((a, b) => a.eventDate.localeCompare(b.eventDate)).map(job => `
+        <button class="quick-card driver-job-card" data-driver-action="open" data-id="${escapeHtml(job.id)}">
+          <strong>${escapeHtml(job.eventName)}</strong><span>${dateLabel(job.eventDate)} · ${escapeHtml(job.vehicleName)}</span>
+          <small>${stageLabels[job.operation.stage]}</small>
+        </button>`).join("") || '<p class="panel">Nenhum evento atribuído.</p>'}</div>`;
+    status.textContent = "";
+  } catch {
+    if (run !== authRun) return;
+    area.innerHTML = '<button class="secondary-button" data-driver-action="list">Tentar novamente</button>';
+    status.textContent = "Não foi possível carregar seus eventos.";
+  }
+}
+
+async function openDriverJob(id) {
+  const run = authRun;
+  const status = document.querySelector("#driverStatus");
+  status.textContent = "Carregando evento…";
+  try {
+    const job = await readDriverJob(id);
+    if (run !== authRun) return;
+    if (!job) throw new Error("Evento indisponível.");
+    selectedJob = job;
+    document.querySelector("#driverJobs").innerHTML = renderDriverJob(job);
+    status.textContent = "";
+  } catch {
+    if (run === authRun) status.textContent = "Não foi possível abrir este evento.";
+  }
+}

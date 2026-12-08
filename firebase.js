@@ -14,9 +14,11 @@ import {
   getDoc,
   getDocs,
   getFirestore,
+  query,
   runTransaction,
   serverTimestamp,
   setDoc,
+  where,
 } from "https://www.gstatic.com/firebasejs/13.2.0/firebase-firestore.js";
 
 const firebaseConfig = {
@@ -100,4 +102,49 @@ export async function saveWorkspace(payload) {
     updatedBy: auth.currentUser.email || auth.currentUser.uid,
   });
   return true;
+}
+
+export async function listDriverJobs(email) {
+  const snapshot = await getDocs(query(collection(firestore, "driverJobs"),
+    where("driverEmail", "==", email), where("active", "==", true)));
+  return snapshot.docs.map(entry => ({ ...entry.data(), id: entry.id }));
+}
+
+export async function readDriverJob(id) {
+  const snapshot = await getDoc(doc(firestore, "driverJobs", id));
+  return snapshot.exists() ? { ...snapshot.data(), id } : null;
+}
+
+export async function saveEventAssignment(payload, id, assignment) {
+  const job = doc(firestore, "driverJobs", id);
+  const workspace = doc(firestore, "workspaces", "dr-geradores");
+  await runTransaction(firestore, async transaction => {
+    const previous = await transaction.get(job);
+    const current = previous.data();
+    const started = current?.operation?.stage && current.operation.stage !== "assigned";
+    if (assignment && started) {
+      const fixed = ["driverEmail", "vehicleId", "generatorId", "checklist"];
+      if (fixed.some(key => JSON.stringify(current[key]) !== JSON.stringify(assignment[key]))) {
+        throw new Error("A operação já começou. Motorista, caminhão, gerador e checklist ficam vinculados ao evento.");
+      }
+    }
+    if (assignment) transaction.set(job, { ...assignment, operation: current?.operation ?? { stage: "assigned", fuel: [] } });
+    else if (previous.exists()) transaction.update(job, { active: false });
+    transaction.set(workspace, { payload, updatedAt: serverTimestamp(), updatedBy: auth.currentUser.email });
+  });
+}
+
+export async function recordDriverJob(id, updateOperation) {
+  const ref = doc(firestore, "driverJobs", id);
+  return runTransaction(firestore, async transaction => {
+    const snapshot = await transaction.get(ref);
+    if (!snapshot.exists()) throw new Error("Evento indisponível.");
+    const job = snapshot.data();
+    if (job.driverEmail !== auth.currentUser?.email?.toLowerCase()) {
+      throw new Error("O evento foi atribuído a outro motorista.");
+    }
+    const operation = updateOperation(job);
+    transaction.update(ref, { operation });
+    return { ...job, operation, id };
+  });
 }

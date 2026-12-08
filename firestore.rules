@@ -42,5 +42,46 @@ service cloud.firestore {
     match /workspaces/dr-geradores {
       allow get, create, update: if isAdmin();
     }
+
+    function assignedDriver(job) {
+      return verifiedLogin() && job.active == true
+        && job.driverEmail == request.auth.token.email.lower()
+        && exists(memberPath()) && get(memberPath()).data.active == true
+        && get(memberPath()).data.role == 'driver';
+    }
+
+    function validStage(from, to) {
+      return from == to
+        || (from == 'assigned' && to == 'preparing')
+        || (from == 'preparing' && to == 'departed')
+        || (from == 'departed' && to == 'arrived')
+        || (from == 'arrived' && to == 'running')
+        || (from == 'running' && to == 'stopped')
+        || (from == 'stopped' && to == 'packed')
+        || (from == 'packed' && to == 'returned');
+    }
+
+    match /driverJobs/{id} {
+      allow get, list: if isAdmin() || assignedDriver(resource.data);
+      allow create: if isAdmin()
+        && request.resource.data.keys().hasOnly(['active', 'driverEmail', 'eventName',
+             'eventDate', 'eventEndDate', 'address', 'vehicleId', 'vehicleName',
+             'generatorId', 'generatorName', 'checklist', 'operation']);
+      allow update: if (isAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'active', 'driverEmail', 'eventName', 'eventDate', 'eventEndDate',
+            'address', 'vehicleId', 'vehicleName', 'generatorId', 'generatorName', 'checklist'
+          ]))
+        || (assignedDriver(resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['operation'])
+          && resource.data.operation.stage != 'returned'
+          && request.resource.data.operation is map
+          && request.resource.data.operation.keys().hasOnly(['stage', 'startedAt',
+            'departureChecks', 'returnChecks', 'departure', 'arrival', 'generatorOn',
+            'generatorOff', 'returned', 'fuel'])
+          && request.resource.data.operation.fuel is list
+          && request.resource.data.operation.fuel.size() <= 120
+          && validStage(resource.data.operation.stage, request.resource.data.operation.stage));
+    }
   }
 }

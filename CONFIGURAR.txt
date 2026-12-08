@@ -1,14 +1,16 @@
-DR Geradores 0.0.3
+DR Geradores 1.0.0
 
-1. No projeto dr-geradores do Firebase, ative E-mail/senha em Authentication.
-2. Em Firestore > Regras, publique o conteúdo de firestore.rules. Se já houver
-   regras de outros aplicativos no banco, revise e integre antes de publicar.
-3. No GitHub, envie index.html, styles.css, app.js, firebase.js e a pasta assets
-   para a raiz do repositório. Use firestore.rules somente no console Firebase.
-4. Entre pelo Primeiro acesso com a conta administradora já indicada no projeto
-   e confirme o e-mail. Em Usuários, cadastre os e-mails da equipe e seus perfis.
-5. Cada pessoa define a própria senha pelo Primeiro acesso e confirma o e-mail.
+1. No Firebase do projeto dr-geradores, revise e publique firestore.rules na aba
+   Firestore > Regras. Esta versão acrescenta driverJobs ao banco existente.
+2. Suba index.html, app.js, firebase.js, operations.js, styles.css e assets na
+   raiz do GitHub Pages. firestore.rules é para o console Firebase.
+3. Como administrador, cadastre a conta com perfil Motorista em Usuários.
+   O motorista conclui o primeiro acesso e confirma o e-mail.
+4. Crie ou edite o orçamento. Selecione gerador, itens do checklist e caminhão
+   e, na revisão final, selecione o motorista. Salve o orçamento.
+5. O motorista vê o evento atribuído em Meus eventos. O administrador consulta
+   os registros pelo botão Operação no orçamento.
 
-Motoristas têm uma área própria. Atribuição de serviços ainda não está incluída.
-Os dados da operação são lidos e gravados no Firestore. Registros de versões
-anteriores mantidos apenas no navegador não são importados automaticamente.
+Validação após publicar: entre com duas contas de motorista em sessões
+separadas. Confirme que cada conta vê apenas suas atribuições e que o
+administrador continua com acesso ao Financeiro.
